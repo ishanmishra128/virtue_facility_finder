@@ -1,0 +1,45 @@
+# Agent milestone 1 — implementation amendments (2026-12-22)
+
+Status: implemented and committed, **DISABLED BY DEFAULT**, not deployed, no model invoked. This file records (1) prerequisite corrections to the model-access statements in `agent-implementation-spec.md` (authored at commit f55780d), and (2) justified implementation deviations. The frozen evaluation suite (`agent-evaluation-suite.md`, v1.0) was **not** amended; its 20 cases are exercised against a controlled provider as far as that allows, and live-model runs remain an explicit release gate that has **not** been run.
+
+## 1. Model-access prerequisite corrections
+
+The spec's Section 8 statements are corrected as follows (facts verified 2026-12-22 in this workspace; no account changes were made):
+
+1. **`app.yaml` declares no model-serving resource.** The only resource is the SQL warehouse (`CAN_USE`). The app identity therefore **cannot invoke any serving endpoint today**. Activation requires adding a serving-endpoint resource (or a `CAN_QUERY` grant) — a permission expansion that only the app/account owner can approve. Not applied.
+2. **Effective invocation permission is unverified.** The per-endpoint permissions API rejects system endpoint names (`INVALID_PARAMETER_VALUE: "…" is not a valid Inference Endpoint ID`), so the app service principal's ACLs could not be read. `CAN_MANAGE` observed in the user session on candidate endpoints is the *user's* permission level and establishes nothing about app-SP access.
+3. **`databricks-gpt-oss-20b` is a PROVISIONAL candidate, not "cheapest verified".** Pricing for pay-per-token foundation-model endpoints could not be verified from accessible account metadata: `system.billing.usage` exposes `sku_name`/`usage_quantity` but not list prices, so cost cannot be computed from that table. Candidates whose endpoint details report `function_calling: true`: `databricks-gpt-oss-120b`, `databricks-gpt-oss-20b`, `databricks-qwen3-next-80b-a3b-instruct` (all FOUNDATION_MODEL_API).
+4. **Edition evidence, and what it does not prove.** All billing SKUs in this workspace are `PREMIUM_`-prefixed (region: US East Ohio) → a Premium-plan workspace; serverless real-time inference is already metered here (`PREMIUM_SERVERLESS_REAL_TIME_INFERENCE_US_EAST_OHIO`, ~269 DBU over the last 30 days). This establishes the workspace is a Premium plan where such usage is meterable — **not** any per-endpoint quota, free allowance, or budget for app-SP use. Generic Free-Edition documentation was not used to infer this workspace's allowance.
+
+### Remaining unknowns and minimum user action
+
+| Unknown | Minimum user action |
+| --- | --- |
+| App-SP invocation permission for a chosen endpoint | Owner decision: add a `serving_endpoint` resource to `app.yaml` (or equivalent grant) for the chosen endpoint — then deploy |
+| Quota / billing allowance for app-SP pay-per-token use | Explicit confirmation from the workspace's Databricks billing owner, naming the endpoint and a spend bound for the bounded live evaluation |
+| Whether the chosen model reliably passes the live suite | Run the bounded live-model evaluation (release gate) once the two items above exist |
+
+## 2. Implementation deviations from the spec (justified; acceptance criteria not weakened)
+
+1. **Conversation state is server-side, not client sessionStorage.** The spec's bounds section placed conversation state client-side. Implementation stores bounded conversations server-side, keyed by random tokens (30-minute TTL, ≤24 stored messages, ≤200 conversations with oldest-first eviction). Rationale: the RECORD-ID RULE (record IDs honored only when the server itself returned them from a DB fetch) cannot be enforced if the client holds the evidence set; server-side storage makes the allow-list authoritative and is what the spec's T2/T3 tools (get_record_detail / compare_records) require across turns. Privacy properties preserved and test-verified: no raw conversation logging (statuses/timings only), expiry bounded, cross-conversation isolation, personal-data non-echo.
+2. **Reply text is server-rendered, not model-authored with a post-hoc validator.** The spec described a pre-render grounding validator (citation existence, quotation fidelity, claim support, denylist). v1 goes further: the model's only outputs are a clarifying question, a tool call, or a done signal — every facility name, quotation, and comparison is rendered by the server from its own stored records. Consequence for unsupported-output rejection: model-authored facility claims are rejected wholesale (they never reach the user), and the only model text that can render is a ≤400-char clarifying question checked against a deterministic denylist (no availability/price/ranking/eligibility/travel/appointment claims, no quotations, no URLs, no facility names or record IDs). Stated limits: the check is pattern-based, not semantic; a contextually inappropriate but pattern-clean question could still render (bounded by one clarification round per conversation). This is the precise statement the spec required for any remaining model-authored text.
+3. **Provider interface: one provider round per action.** `ChatCompletionsProvider` sends the system prompt, bounded conversation context, tool schemas, and a bounded tool-result digest each round, and maps `tool_calls` → tool action, non-empty `content` → proposed clarify, empty → done. This is documented as an approximation to be validated in the bounded live evaluation (the mapping has never executed against a real endpoint). It preserves the spec's per-turn caps: ≤4 tool calls, ≤8 provider rounds, one bounded retry per failure class (unavailable / malformed / invalid output / invalid args).
+4. **Stage A/B mechanics.** The first tool call of a turn is rejected server-side if the user's message names no location and no nationwide intent (the model must ask first); after at most one clarification round per conversation, the model acts on stated assumptions. Modality/pediatric/emergency modifiers missing from the search phrase are rejected with a corrective retry. Nationwide search renders an explicit "searched nationwide — no location filter" note.
+5. **Distance/origin tool support is absent** — as the spec already scoped (milestone 1 excludes distance); the `search_facilities` tool accepts only q/city/pin/page/page_size/sort (page_size tightened to 1..25).
+
+## 3. Timeout semantics (honest statement)
+
+The turn budget (default 60s, env `ASSISTANT_TURN_BUDGET_S`, capped at 120s) bounds **waiting and the issuing of new work**: past the deadline, no new provider round or tool call starts, and the reply renders from existing server-side evidence with a stopped-early note. It does **not** cancel work already in flight — an executing warehouse statement or HTTP request runs to completion at the engine layer. What actually bounds that work: the engine's page-size caps (≤25 records per call), token-boundary matching, per-record-scoped queries, and the per-turn tool-call cap (≤4). No background threads are created; abandoned work cannot accumulate. Provider HTTP failures are classified (429/timeout → one retry, then explicit "assistant unavailable — use the search page"); the ordinary search API has no model dependency.
+
+## 4. Feature flag, routes, and frontend
+
+- `app.yaml`: `ASSISTANT_ENABLED: 'false'` (disabled by default). No model-serving resource added; `requirements.txt` unchanged (the production provider uses the app's managed-identity workspace client, no new dependency).
+- Routes (added before the static mount): `GET /api/assistant/status` → honest `{enabled, configured, reason}`; `POST /api/assistant/turn` → 503 when disabled or unconfigured — never simulated model answers.
+- Frontend: a collapsed `<details>` panel below the results; on load it fetches `/api/assistant/status`; on 404 (older deployment), disabled, or fetch failure it shows an explicit unavailable message and keeps the chat input hidden — a disabled deployment never shows a working-looking chatbot. All assistant rendering is `textContent`-only DOM construction; URLs render as links only for `https?://` with `rel="noopener noreferrer nofollow"`.
+
+## 5. Verification status (A/B/C/D)
+
+- **A — Deterministic unit/integration tests (run): 38/38** in `tests/test_assistant_tools.py` (EV-01..EV-20 with a scripted provider + isolation, expiry, bounds, flag, and fallback tests), plus re-run regressions 12/12 (alias) and 16/16 (modality). These establish orchestration safety for any provider output — not real-model reliability.
+- **B — Real database checks: not run this milestone.** The assistant tools wrap the existing engine (`server/facilities.py`), which previous authenticated verification covered; no new SQL was written. The production provider's invocation path has never executed.
+- **C — Live model evaluations: NOT RUN.** Blocked by §1 prerequisites; explicit release gate.
+- **D — Browser acceptance: NOT RUN.** Requires deployment; the running release candidate (v1.0.0-rc1) is unchanged.
