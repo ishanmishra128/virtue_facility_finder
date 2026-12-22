@@ -11,6 +11,12 @@ command:
 env:
 - name: DATABRICKS_WAREHOUSE_ID
   value: dd4ed05a32ad7435
+# Grounded text assistant (milestone 1) — DISABLED BY DEFAULT. Enabling also
+# requires ASSISTANT_MODEL_ENDPOINT and an owner-approved serving-endpoint
+# resource/grant for the app identity (neither exists today). See
+# server/assistant.py and docs/agent-implementation-spec.md.
+- name: ASSISTANT_ENABLED
+  value: 'false'
 resources:
 - name: sql-warehouse
   sql_warehouse:

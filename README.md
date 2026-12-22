@@ -80,6 +80,7 @@ virtue-facility-finder/
     config.py       # managed-identity / local auth, warehouse + host resolution
     sql.py           # DBSQL wrapper with named :parameters
     facilities.py    # token-boundary matching engine, ordering, distance, enrichment
+    assistant.py     # grounded text assistant (milestone 1, DISABLED BY DEFAULT)
   frontend/
     index.html      # no-build shell
     styles.css      # design system (local, no CDN)
@@ -103,6 +104,7 @@ databricks apps deploy <app-name> --source-code-path <this folder>
 ## Testing
 
 - **Unit/fixture (no database needed):** `python tests/test_alias_engine.py` (12 tests — variant expansion, modality precision, anti-recursive-substitution) and `python tests/test_modality_evidence.py` (16 tests — query interpretation, dialysis-family gating, parameter-only SQL construction, evidence-supports-the-requested-modality, separate/labeled AI enrichment, verbatim preservation of negation, temporal context, patient scope, pilot unresolved issues, and attribution flags). Both load the real `server/facilities.py` with a stubbed `server.sql` — every facility record in them is a synthetic fixture, not a real finding.
+- **Assistant (controlled provider, no database, no model):** `python tests/test_assistant_tools.py` (38 tests) covers the frozen evaluation suite EV-01..EV-20 as far as controlled provider responses allow — clarification without searching, the nationwide guard, modifier preservation, honest zero-result handling, temporal/attribution/capacity labels, untrusted-instruction text, fabricated record IDs and quotations, malformed tool arguments, provider unavailability, exhausted budgets, follow-up city/service changes, personal-data non-echo — plus focused tests for cross-conversation isolation, conversation expiry, input bounds, disabled/unconfigured behavior, and fallbacks. The provider is a scripted test double; it establishes that the orchestration, validation, and rendering are safe for any provider output, NOT that a real model interprets requests reliably (see below).
 - **Backend:** a startup self-test runs in the deployed runtime under the app's managed identity and logs per-check results (connector, managed-identity DBSQL, free-text/alias searches, evidence ordering, distance + coordinate exclusions, contacts) to the app logs — non-fatal, no mock fallback.
 - **Frontend:** open `/selftest.html` (while signed in) for browser checks of chips, live search, evidence rendering, the comparison flow, the interactive map, and live basemap-tile loading.
 
@@ -171,6 +173,18 @@ Both gaps were first observed in live-browser verification (Firefox, by the auth
 4. **Modality-evidence test suite** — `tests/test_modality_evidence.py` (16 tests) covering the complete modality-evidence path beyond variant expansion.
 5. **Notebook recovery** — `00_profile_sources` recovered in full from the author's workspace original (see [Reproducibility](#reproducibility--submission-package)).
 
+## Text assistant milestone 1 (2026-12-22, implemented — DISABLED BY DEFAULT, not deployed)
+
+The first grounded text-assistant milestone is implemented in `server/assistant.py` behind the `ASSISTANT_ENABLED` feature flag (`"false"` in `app.yaml`; enabling also requires `ASSISTANT_MODEL_ENDPOINT`). It is NOT part of the running release candidate: nothing was deployed, no model was invoked, and the live URL is unchanged.
+
+**Division of responsibility** — the model only proposes ONE short clarifying question, a tool call, or a done signal; the server validates arguments, runs the existing search engine, retains the authoritative record evidence in a server-side conversation store (bounded, expiring, isolated per conversation), enforces all budgets, and renders every facility fact, quotation, and comparison itself from the server-stored records; the frontend renders those structured cards with `textContent` only. No model-authored facility summary reaches the user in v1 — the only model text that can appear is a validator-screened clarifying question (no availability/price/ranking/eligibility claims, no quotations, no URLs).
+
+**Grounding properties** — record IDs resolve only against records the server itself fetched for that conversation; unknown, expired, or cross-conversation IDs are rejected (fabricated IDs can never be rendered); a zero-result search says explicitly that it does not mean no facility offers the service; nationwide search happens only when the user's words request it; modality and pediatric/emergency modifiers are enforced server-side in the search phrase; dataset evidence, retrieved website statements, historical-vs-undated context, and attribution concerns stay distinct and labeled; instruction-like text inside records is flagged as untrusted data and never followed.
+
+**Bounds and failures** — input ≤1,000 chars; ≤4 tool calls and ≤8 provider rounds per turn; one bounded retry per failure class; 60s turn budget (env-tunable, capped 120s); tool results capped at 8,000 chars; ≤25 records per search; ≤24 stored messages per conversation, 30-minute conversation expiry. Hitting the deadline stops issuing new work and says so — it does not cancel in-flight warehouse/HTTP work (the remaining cancellation limit, documented in the module); there are no background threads. When the model is unavailable or produces invalid output, the reply says the assistant is unavailable/invalid and points at the ordinary search page — which never depends on the assistant.
+
+**Prerequisites (not yet met — no account changes were made)** — `app.yaml` declares no model-serving resource, so the app identity currently cannot invoke any serving endpoint; the app-SP's per-endpoint ACLs could not be read (the permissions API rejects system endpoint names), so effective invocation permission is unverified; `databricks-gpt-oss-20b` is a PROVISIONAL candidate (its pricing was not verified and it is not asserted to be the cheapest), along with `databricks-gpt-oss-120b` and `databricks-qwen3-next-80b-a3b-instruct` (all three report function-calling capability). Activation requires an owner-approved serving-endpoint resource/grant, a billing/quota decision, and setting the two environment variables. The production provider is implemented from current docs but has never executed: **live-model evaluation is an explicit release gate and has not been run**, and browser acceptance of the assistant UI has not been run either. See `docs/agent-implementation-spec.md`, `docs/agent-evaluation-suite.md`, and `docs/agent-milestone1-amendments.md`.
+
 ## Known limitations
 
 - The evidence ordering is a documented, deterministic shortlist policy — not a clinically validated ranking; mention counts and confidence scores are never used.
@@ -179,3 +193,4 @@ Both gaps were first observed in live-browser verification (Firefox, by the auth
 - Retrieved website evidence carries a retrieval date, not a service-verification date; attribution-review flags and unresolved-issue notes pass through verbatim and are never silently resolved.
 - No live appointment or capacity information exists anywhere in the pipeline; the app never claims availability — it says so explicitly wherever the topic arises.
 - Enrichment attaches only to dialysis-family queries; all other services carry explicit nulls with a stated limitation.
+- Text assistant (milestone 1, disabled): the clarifying-question validator is deterministic pattern-matching, not a semantic guarantee; controlled-provider tests prove orchestration safety, not real-model reliability; the turn deadline stops new work but does not cancel in-flight statements; conversation state is in-memory (lost on restart, isolated per conversation, never logged). Live-model evaluation and browser acceptance remain outstanding gates.

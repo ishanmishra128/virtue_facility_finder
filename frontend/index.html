@@ -133,6 +133,25 @@
       <ol id="results-list" class="results-list"></ol>
       <nav id="pagination" class="pagination" aria-label="Results pages" hidden></nav>
     </section>
+
+    <section id="assistant-panel" class="assistant-panel" aria-labelledby="assistant-heading">
+      <details id="assistant-details" class="assistant-details">
+        <summary id="assistant-heading">Ask the assistant (text, early preview)</summary>
+        <div id="assistant-body" class="assistant-body">
+          <p id="assistant-status" class="assistant-status muted" role="status">Checking whether this deployment has the text assistant…</p>
+          <div id="assistant-chat" class="assistant-chat" hidden>
+            <p class="assistant-note">The assistant asks a short clarifying question or runs the same dataset search as the form above. It never claims availability, prices, rankings, or eligibility — contact the facility to confirm anything that matters. What you type is used for this conversation only, is not logged, and is not combined with your device location.</p>
+            <div id="assistant-log" class="assistant-log" role="log" aria-live="polite" aria-label="Assistant conversation"></div>
+            <form id="assistant-form" class="assistant-form">
+              <label class="visually-hidden" for="assistant-input">Question for the assistant</label>
+              <input id="assistant-input" type="text" maxlength="1000" autocomplete="off" placeholder="e.g. crrt in Jaipur" />
+              <button id="assistant-send" class="btn btn-primary" type="submit">Ask</button>
+            </form>
+            <p id="assistant-error" class="assistant-error" role="status" hidden></p>
+          </div>
+        </div>
+      </details>
+    </section>
   </main>
 
   <div id="compare-tray" class="compare-tray" hidden role="status" aria-live="polite">

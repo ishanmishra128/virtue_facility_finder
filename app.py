@@ -20,6 +20,7 @@ from server.facilities import (
     search_facilities,
     search_facilities_text,
 )
+from server import assistant as _assistant
 
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 RELEASE_MANIFEST = Path(__file__).parent / "release.json"
@@ -163,6 +164,37 @@ def _resolve_query_or_service(q: Optional[str], service: Optional[str]) -> str:
                     "of the service codes."),
         )
     return q
+
+
+# ---------------------------------------------------------------------------
+# Grounded text assistant (milestone 1) — DISABLED BY DEFAULT. See
+# server/assistant.py and docs/agent-implementation-spec.md. When the
+# feature flag (ASSISTANT_ENABLED) or endpoint configuration is absent,
+# these routes never touch a model and never simulate model output.
+# ---------------------------------------------------------------------------
+class AssistantTurnBody(BaseModel):
+    """One assistant turn. The client sends only a message plus an optional
+    server-issued conversation token — never history, evidence, or record
+    IDs as authorization (conversation state lives server-side)."""
+
+    conversation_id: Optional[str] = None
+    message: str = Field(..., min_length=1, max_length=1000)
+
+
+@app.get("/api/assistant/status")
+def assistant_status_route() -> dict:
+    """Honest availability report for the frontend panel."""
+    return _assistant.assistant_status()
+
+
+@app.post("/api/assistant/turn")
+def assistant_turn(body: AssistantTurnBody) -> dict:
+    """One bounded, grounded assistant turn. Returns 503 (not simulated
+    answers) when the assistant is disabled or unconfigured."""
+    try:
+        return _assistant.assistant_turn_route(body.conversation_id, body.message)
+    except _assistant.AssistantDisabled as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 # Static frontend mounted last so /api/* routes keep precedence.

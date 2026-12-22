@@ -488,3 +488,43 @@ a.source-link:hover, a.source-link:focus-visible { text-decoration: underline; }
   .compare-tray-items { flex-wrap: nowrap; overflow-x: auto; min-width: 0; }
   .compare-tray-label { white-space: nowrap; }
 }
+
+/* ------------------------------------------------------------------------
+   Grounded text assistant panel (milestone 1, feature-flagged). The panel
+   stays collapsed by default; the chat area only appears when the deployment
+   reports the assistant enabled AND configured, so a disabled deployment
+   never shows a working-looking chat. */
+.assistant-panel { margin-top: 28px; }
+.assistant-details { border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); }
+.assistant-details > summary {
+  cursor: pointer; padding: 12px 16px; font-weight: 600; color: var(--navy);
+}
+.assistant-body { padding: 0 16px 16px; }
+.assistant-status { font-size: 13px; }
+.assistant-chat { display: grid; gap: 10px; }
+.assistant-note { font-size: 12.5px; color: var(--ink-soft); margin: 0 0 4px; }
+.assistant-log {
+  display: grid; gap: 12px; max-height: 420px; overflow-y: auto;
+  border: 1px solid var(--line); border-radius: var(--radius); padding: 12px;
+  background: var(--card);
+}
+.assistant-turn { border-left: 3px solid var(--teal); padding: 4px 10px; }
+.assistant-turn-you { border-left-color: var(--ink-soft); color: var(--ink-soft); }
+.assistant-turn-clarify { border-left-color: var(--info-ink, #0b5fa5); }
+.assistant-turn-error, .assistant-turn-expired { border-left-color: var(--warn-ink); }
+.assistant-turn-text { margin: 2px 0 6px; }
+.assistant-turn-note { font-size: 12.5px; color: var(--ink-soft); margin: 2px 0; }
+.assistant-turn-footer { font-size: 12px; color: var(--ink-soft); margin-top: 6px; }
+.assistant-cards { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 10px; }
+.assistant-card { border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; background: var(--card); }
+.assistant-card-name { margin: 0 0 2px; font-size: 14px; color: var(--navy); }
+.assistant-card-loc, .assistant-card-cat, .assistant-card-terms,
+.assistant-card-ai, .assistant-card-temporal { font-size: 12.5px; margin: 2px 0; color: var(--ink-soft); }
+.assistant-quote { margin: 6px 0; padding: 6px 10px; border-left: 3px solid var(--teal-soft); background: rgba(0, 0, 0, 0.02); }
+.assistant-quote p { margin: 0 0 2px; font-size: 13px; }
+.assistant-quote cite { font-style: normal; font-size: 11.5px; color: var(--ink-soft); }
+.assistant-card-warn { font-size: 12.5px; color: var(--warn-ink); background: var(--warn-bg); border-radius: 6px; padding: 6px 8px; margin: 4px 0; }
+.assistant-card a { font-size: 12.5px; word-break: break-all; }
+.assistant-form { display: flex; gap: 8px; }
+.assistant-form input { flex: 1; }
+.assistant-error { font-size: 12.5px; color: var(--warn-ink); background: var(--warn-bg); border-radius: 6px; padding: 6px 8px; }

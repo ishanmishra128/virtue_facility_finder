@@ -1058,3 +1058,146 @@ function init() {
 }
 
 init();
+
+// ---------------------------------------------------------------------------
+// Grounded text assistant panel (milestone 1, feature-flagged).
+// Renders ONLY server-validated structured replies: every facility name,
+// quote, and comparison arrives as data from the server's own search
+// results. Nothing model-authored is injected as HTML — all text goes
+// through textContent. When the deployment has the assistant disabled,
+// unconfigured, or absent (404), the chat stays hidden and an explicit
+// message points at the ordinary search form, which never depends on it.
+function aEl(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined && text !== null) el.textContent = String(text);
+  return el;
+}
+
+function assistantCard(card) {
+  const li = aEl("li", "assistant-card");
+  li.appendChild(aEl("h4", "assistant-card-name", card.facility_name));
+  if (card.location_line) li.appendChild(aEl("p", "assistant-card-loc", card.location_line));
+  if (card.evidence_category) {
+    li.appendChild(aEl("p", "assistant-card-cat", "Evidence category: " + card.evidence_category));
+  }
+  for (const item of card.evidence_items || []) {
+    const q = aEl("blockquote", "assistant-quote");
+    q.appendChild(aEl("p", null, "“" + (item.evidence_text || "") + "”"));
+    q.appendChild(aEl("cite", null, "Dataset text — field: " + (item.source_field || "source")));
+    li.appendChild(q);
+  }
+  if (card.matched_terms && card.matched_terms.length) {
+    li.appendChild(aEl("p", "assistant-card-terms", "Matched terms: " + card.matched_terms.join(", ")));
+  }
+  if (card.ai_line) li.appendChild(aEl("p", "assistant-card-ai", card.ai_line));
+  if (card.temporal_note) li.appendChild(aEl("p", "assistant-card-temporal", card.temporal_note));
+  if (card.instruction_note) li.appendChild(aEl("p", "assistant-card-warn", card.instruction_note));
+  for (const issue of card.issues || []) {
+    li.appendChild(aEl("p", "assistant-card-warn", "Unresolved: " + issue));
+  }
+  if (card.phone_count) {
+    li.appendChild(aEl("p", null, card.phone_count + " phone number(s) on record — find them on the record and verify directly."));
+  }
+  for (const url of card.websites || []) {
+    if (!/^https?:\/\//i.test(url)) continue;
+    const p = aEl("p", null, "Website (unverified): ");
+    const a = document.createElement("a");
+    a.href = url;
+    a.textContent = url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer nofollow";
+    p.appendChild(a);
+    li.appendChild(p);
+  }
+  return li;
+}
+
+function assistantRenderTurn(out) {
+  const logEl = document.getElementById("assistant-log");
+  if (!logEl) return;
+  const reply = (out && out.reply) || {};
+  const wrap = aEl("div", "assistant-turn assistant-turn-" + (reply.kind || "unknown"));
+  wrap.appendChild(aEl("p", "assistant-turn-text", reply.text || ""));
+  for (const note of reply.notes || []) wrap.appendChild(aEl("p", "assistant-turn-note", note));
+  if (reply.cards && reply.cards.length) {
+    const ol = aEl("ol", "assistant-cards");
+    for (const c of reply.cards) ol.appendChild(assistantCard(c));
+    wrap.appendChild(ol);
+  }
+  if (reply.footer) wrap.appendChild(aEl("p", "assistant-turn-footer", reply.footer));
+  logEl.appendChild(wrap);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function initAssistant() {
+  const statusEl = document.getElementById("assistant-status");
+  const chatEl = document.getElementById("assistant-chat");
+  if (!statusEl || !chatEl) return;
+  const form = document.getElementById("assistant-form");
+  const input = document.getElementById("assistant-input");
+  const sendBtn = document.getElementById("assistant-send");
+  const errEl = document.getElementById("assistant-error");
+  const unavailable = (reason) => {
+    statusEl.textContent = reason
+      ? "The text assistant is not available (" + reason + "). Use the search form above — it works without the assistant."
+      : "The text assistant is not available on this deployment. Use the search form above — it works without the assistant.";
+    chatEl.hidden = true;
+  };
+  fetch("/api/assistant/status", { credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((st) => {
+      if (st && st.enabled && st.configured) {
+        statusEl.textContent = "Assistant enabled. Answers come from the same dataset search as the form above; contact facilities to confirm anything that matters.";
+        chatEl.hidden = false;
+      } else {
+        unavailable(st && st.reason ? st.reason : null);
+      }
+    })
+    .catch(() => unavailable(null));
+  if (!form) return;
+  let conversationId = null;
+  let busy = false;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = (input.value || "").trim();
+    if (!text || busy) return;
+    busy = true;
+    sendBtn.disabled = true;
+    errEl.hidden = true;
+    const logEl = document.getElementById("assistant-log");
+    const you = aEl("div", "assistant-turn assistant-turn-you");
+    you.appendChild(aEl("p", "assistant-turn-text", text));
+    logEl.appendChild(you);
+    input.value = "";
+    try {
+      const r = await fetch("/api/assistant/turn", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversation_id: conversationId, message: text })
+      });
+      if (r.status === 401 || r.status === 403) {
+        throw new Error("Sign-in required — open this page in a browser where you are signed in to Databricks.");
+      }
+      if (r.status === 503) {
+        throw new Error("The assistant is not enabled on this deployment. Use the search form above.");
+      }
+      if (!r.ok) {
+        throw new Error("The assistant could not answer — please rephrase, or use the search form above.");
+      }
+      const out = await r.json();
+      if (out && out.conversation_id) conversationId = out.conversation_id;
+      assistantRenderTurn(out);
+    } catch (err) {
+      errEl.textContent = String((err && err.message) || err);
+      errEl.hidden = false;
+    } finally {
+      busy = false;
+      sendBtn.disabled = false;
+      input.focus();
+    }
+  });
+}
+
+initAssistant();
