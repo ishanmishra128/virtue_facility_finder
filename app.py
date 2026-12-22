@@ -4,6 +4,7 @@ Serves the no-build frontend (frontend/) and the facility API from the same
 origin. All database access runs through the app's managed identity via
 DBSQL, with named (:name) parameters only.
 """
+import json
 from pathlib import Path
 from typing import Optional
 
@@ -21,6 +22,24 @@ from server.facilities import (
 )
 
 FRONTEND_DIR = Path(__file__).parent / "frontend"
+RELEASE_MANIFEST = Path(__file__).parent / "release.json"
+
+
+def _load_release() -> dict:
+    """Non-sensitive release identity: a documented release label and source
+    commit, so the running app/API can be matched to a Git checkpoint.
+    Exposes nothing else — no environment values, credentials, internal
+    paths, or diagnostic logs."""
+    try:
+        data = json.loads(RELEASE_MANIFEST.read_text(encoding="utf-8"))
+    except Exception:
+        return {"release": "unknown", "source_commit": None, "released_utc": None}
+    return {
+        "release": data.get("release"),
+        "source_commit": data.get("source_commit"),
+        "released_utc": data.get("released_utc"),
+    }
+
 
 app = FastAPI(title="Virtue Foundation Facility Finder")
 
@@ -29,6 +48,12 @@ app = FastAPI(title="Virtue Foundation Facility Finder")
 def health() -> dict:
     """Liveness probe."""
     return {"status": "ok"}
+
+
+@app.get("/api/release")
+def release() -> dict:
+    """Release identity — matches this running app to a documented Git commit."""
+    return _load_release()
 
 
 @app.get("/api/facilities/services")
@@ -173,6 +198,7 @@ def _selftest() -> None:
                 "SELFTEST begin; databricks env keys present (names only): %s",
                 env_keys,
             )
+            log.warning("RELEASE identity: %s", _load_release())
             one = run_query("SELECT 1 AS ok", {})[0]["ok"]
             log.warning("SELFTEST connector ok (select1=%s); services=%s", one, len(SERVICES))
             jaipur = search_facilities_text("dialysis", city="Jaipur", page=1, page_size=100)

@@ -904,7 +904,7 @@ function openCompare() {
     tbody.append(tr);
   }
   table.append(head, tbody);
-  body.append(h("p", { class: "compare-scroll-hint", role: "note" }, "Wide table — scroll sideways (or focus the table region and use arrow keys) to compare every record. The aspect column stays pinned."));
+  body.append(h("p", { class: "compare-scroll-hint", role: "note" }, "Wide table — scroll sideways (or focus the table region and use arrow keys) to compare every record. On wide screens the aspect column stays pinned; on narrow screens it scrolls with the table."));
   body.append(h("div", { class: "compare-table-wrap", tabindex: "0", role: "region", "aria-label": "Comparison table — horizontally scrollable" }, table));
   body.append(h("h4", { style: "margin-top:18px" }, "What to confirm next"));
   const checks = [
@@ -987,6 +987,18 @@ function renderServices() {
 function init() {
   renderServices();
   renderHowPanel();
+  // Release identity (non-sensitive): label + documented source commit from
+  // /api/release, shown in the footer so the running app is traceable to a
+  // Git checkpoint. Silent on failure — never blocks the app.
+  fetch("/api/release", { headers: { Accept: "application/json" }, credentials: "same-origin" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => {
+      const el = $("release-note");
+      if (!el || !d || !d.release) return;
+      const commit = d.source_commit ? ` · source commit ${String(d.source_commit).slice(0, 12)}` : "";
+      el.textContent = `Release ${d.release}${commit} — matches the documented checkpoint in the public repository.`;
+    })
+    .catch(() => {});
 
   $("search-form").addEventListener("submit", (e) => {
     e.preventDefault();

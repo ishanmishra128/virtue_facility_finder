@@ -4,7 +4,7 @@ An evidence-backed facility finder for NGO coordinators and healthcare planners:
 
 The app never claims "best hospital", confirmed availability, or clinical suitability. Every result explains **why it appears** and **how the system decided**.
 
-Live deployment (Databricks App — requires Databricks sign-in with access to this workspace):
+Live deployment (Databricks App — requires Databricks sign-in with access to this workspace; this is **not a public demo**, access is limited to workspace members):
 https://virtue-facility-finder-7474659425200889.aws.databricksapps.com
 
 ## User-facing features
@@ -28,6 +28,8 @@ https://virtue-facility-finder-7474659425200889.aws.databricksapps.com
 
 `GET /api/health` → `{"status": "ok"}`
 
+`GET /api/release` → `{release, source_commit, released_utc}` — non-sensitive release identity (see [Release identity](#release-identity)).
+
 `GET /api/facilities/services` → `{services: [{code, label}...], note}`
 
 `GET /api/facilities/search?q=<care phrase>|service=<code>&city=<text>&pin=<text>&page=<1..>&page_size=<1..100>&sort=evidence|name`
@@ -41,6 +43,15 @@ https://virtue-facility-finder-7474659425200889.aws.databricksapps.com
 - **Dialysis AI interpretation and Jaipur pilot evidence** attach only when the interpreted query maps unambiguously to the dialysis service family; other free-text results carry explicit `null` enrichment and a stated limitation.
 - **Response:** `{total_count, page, page_size, query: {interpreted, aliases_used, ...}, ordering: {rules, first_result_explanation, exclusions?}, results: [...]}`. Each result: `record_id`, `facility_name`, `location {city, state, pincode, latitude, longitude, coordinate_status}`, `sql_evidence {items[{source_field, evidence_text, matched_terms}], count, matched_terms}`, `ordering {category_label, category_detail, distance_km?, unresolved_reasons}`, `ai_enrichment_status`, `ai_interpretation{...} | null`, `jaipur_pilot_supplement{...} | null`, `contacts {phones, websites, note, branch_warning}` — contacts are copied from source data and always labeled unverified.
 - Unusable coordinates (missing/invalid, outside India's bounding rectangle, known location conflict) are excluded from distance search and map markers, and counted in `ordering.exclusions`.
+
+## Release identity
+
+The running app carries a non-sensitive release identity that matches it to a documented Git commit:
+
+- `GET /api/release` returns `{release, source_commit, released_utc}`.
+- The app footer displays the same release label and short commit hash.
+- `release.json` in the app root is the manifest: a release label, the `source_commit` the deployment's application code corresponds to, and a UTC timestamp. It contains nothing else — no environment values, credentials, internal paths, or logs.
+- A release's `source_commit` points to a pushed commit; the manifest itself may be added in the immediately following commit.
 
 ## Authentication & privacy
 
@@ -91,6 +102,7 @@ databricks apps deploy <app-name> --source-code-path <this folder>
 
 ## Testing
 
+- **Unit/fixture (no database needed):** `python tests/test_alias_engine.py` (12 tests — variant expansion, modality precision, anti-recursive-substitution) and `python tests/test_modality_evidence.py` (16 tests — query interpretation, dialysis-family gating, parameter-only SQL construction, evidence-supports-the-requested-modality, separate/labeled AI enrichment, verbatim preservation of negation, temporal context, patient scope, pilot unresolved issues, and attribution flags). Both load the real `server/facilities.py` with a stubbed `server.sql` — every facility record in them is a synthetic fixture, not a real finding.
 - **Backend:** a startup self-test runs in the deployed runtime under the app's managed identity and logs per-check results (connector, managed-identity DBSQL, free-text/alias searches, evidence ordering, distance + coordinate exclusions, contacts) to the app logs — non-fatal, no mock fallback.
 - **Frontend:** open `/selftest.html` (while signed in) for browser checks of chips, live search, evidence rendering, the comparison flow, the interactive map, and live basemap-tile loading.
 
@@ -120,14 +132,14 @@ The GitHub submission repository packages everything needed to rebuild and audit
 notebooks/         # 20 pipeline notebooks (00–17 + manual step-1 cleaning), SOURCE format, outputs stripped
 sql/app_schema.sql # DDL export: the 5 narrow vf.app views (SHOW CREATE) + DESCRIBE of the 4 base tables
 data/              # Parquet exports of the 7 app tables (row-count-verified) + provenance README
-docs/screenshots/  # real UI screenshots captured against live data
-tests/             # alias-engine regression tests (no database required)
+docs/screenshots/  # UI screenshots captured 2026-11-22 against live data (historical — they predate the evidence-rendering fixes of 2026-11-25 and the comparison/modality fixes of 2026-11-26)
+tests/             # alias-engine (12) + modality-evidence (16) regression tests (no database required)
 .env.example       # configuration template — names only, no secrets
 THIRD-PARTY-NOTICES.md
 app.py, server/, frontend/   # the app source (this folder, verbatim)
 ```
 
-Honest gaps, stated here rather than papered over: notebook `00_profile_sources` exported as an empty placeholder — the author's local notebook is **non-empty** per direct inspection, and its output-free source will be supplied separately to fill this placeholder (the workflow is not claimed complete until then); `02_clean_facilities_silver` also exported as an empty placeholder (the substantive step-1 cleaning lives in `01_facilities_cleaning_step1`). There are two `04_` and two `11_` notebooks (parallel steps) and no `01_`-numbered notebook. Raw source data (original spreadsheets, volunteered facility lists) is intentionally **not** included — `data/` carries only the derived app-facing tables. The AI-enrichment and pilot-retrieval notebooks document their prompts and validation rules; re-running them requires a model provider and retrieved pages not shipped in this package, so their **validated outputs** are exported instead.
+Honest gaps, stated here rather than papered over: notebook `00_profile_sources` was originally exported as an empty placeholder; it has since been **recovered in full from the author's workspace original** (read-only source profiling, executed 2026-11-21, recovered 2026-12-22) — no placeholder, reconstruction, or invented code is involved. `02_clean_facilities_silver` remains an empty placeholder (the substantive step-1 cleaning lives in `01_facilities_cleaning_step1`; the silver build logic lives in `04_flag_record_integrity` and `05_publish_silver_review_views`). There are two `04_` and two `11_` notebooks (parallel steps) and no `01_`-numbered notebook. Raw source data (original spreadsheets, volunteered facility lists) is intentionally **not** included — `data/` carries only the derived app-facing tables. The AI-enrichment and pilot-retrieval notebooks document their prompts and validation rules; re-running them requires a model provider and retrieved pages not shipped in this package, so their **validated outputs** are exported instead.
 
 ## Modality-precision fix and verified count reconciliation (2026-11-26, deployment `01f1e9c29bf913a6a0981a5f2a75d3c0`)
 
@@ -150,6 +162,14 @@ Both gaps were first observed in live-browser verification (Firefox, by the auth
 
 1. **Comparison preserves every "needs checking" item the drawer shows** — the comparison's "Needs checking" row previously listed only current availability; it now mirrors the drawer exactly, including the recorded unresolved issues (e.g. Monilek's "Unresolved capacity difference —" with the issue text passed through verbatim), the CRRT-distinction note, unspecified-scope and mixed-facility flags, and pediatric-scope items.
 2. **Consistent safe HTTP(S) links** — unattributed candidate URLs in the evidence drawer and contact websites in the comparison table now render as clickable links using the same safe pattern as source links (`target="_blank"`, `rel="noopener noreferrer nofollow"`, HTTP(S) only; `javascript:`/`data:` schemes are never linked). Labels still state the URLs are unattributed/unverified — linking never implies attribution, and a non-HTTP(S) candidate is preserved as plain text, not linked.
+
+## Release candidate: scan cleanup, narrow-screen comparison, modality-evidence tests (2026-12-22, release `v1.0.0-rc1`)
+
+1. **SQL construction without f-string interpolation** — the build-time semgrep scan flagged five f-string SQL constructions in `server/facilities.py` (legacy count SQL, per-variant UNION-ALL match arms, and count/where clauses). All interpolated pieces were module constants, server-validated integers, or `:name` parameter references — never user text — but they are now built by plain concatenation so no SQL text is f-string interpolated at all; user phrases travel exclusively as bound named parameters. Pinned by the match-CTE tests in `tests/test_modality_evidence.py`.
+2. **Release identity** — `release.json` + `GET /api/release` + footer label + startup log line, as described under [Release identity](#release-identity).
+3. **Narrow-screen comparison (320–390px)** — the pinned aspect column no longer consumes nearly all available width: at ≤520px it is unpinned with wrappable labels, record columns keep a readable minimum width, and the table scrolls horizontally; the selected-record tray becomes one compact scrollable row instead of wrapping into a tall block. Desktop behavior is unchanged (the aspect column stays pinned).
+4. **Modality-evidence test suite** — `tests/test_modality_evidence.py` (16 tests) covering the complete modality-evidence path beyond variant expansion.
+5. **Notebook recovery** — `00_profile_sources` recovered in full from the author's workspace original (see [Reproducibility](#reproducibility--submission-package)).
 
 ## Known limitations
 

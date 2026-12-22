@@ -462,3 +462,29 @@ a.source-link:hover, a.source-link:focus-visible { text-decoration: underline; }
   .map-canvas { height: 340px; }
   .hero-notice { display: block; }
 }
+
+/* Release identity footer line (populated by app.js from /api/release) */
+.release-note { margin: 6px 0 0; }
+
+/* Narrow screens (320–390px comparison fix): the sticky aspect column must
+   not consume nearly all available width — unpin it so its labels wrap, and
+   keep record columns readable by scrolling sideways instead. The compare
+   tray becomes one compact scrollable row rather than a tall wrapped block. */
+@media (max-width: 520px) {
+  .compare-table tbody th {
+    position: static;
+    white-space: normal;
+    min-width: 0;
+    width: 32%;
+  }
+  .compare-table th, .compare-table td { min-width: 132px; padding: 8px 9px; }
+  .compare-table { font-size: 12.3px; }
+  .compare-tray {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  }
+  .compare-tray-items { flex-wrap: nowrap; overflow-x: auto; min-width: 0; }
+  .compare-tray-label { white-space: nowrap; }
+}

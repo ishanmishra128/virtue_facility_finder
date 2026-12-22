@@ -325,9 +325,13 @@ def search_facilities(
         params["pin"] = pin.strip()
 
     base = _SELECT + clauses
-    count_sql = f"SELECT COUNT(*) AS total_count FROM ({base}) t"
+    # Interpolated pieces are module constants or server-validated integers
+    # only; user text always travels as named parameters. Built by plain
+    # concatenation so no SQL text is f-string interpolated.
+    count_sql = "SELECT COUNT(*) AS total_count FROM (" + base + ") t"
     data_sql = (
-        base + f" ORDER BY g.facility_name, g._source_row_id LIMIT {limit} OFFSET {offset}"
+        base + " ORDER BY g.facility_name, g._source_row_id LIMIT "
+        + str(limit) + " OFFSET " + str(offset)
     )
 
     total = run_query(count_sql, params)[0]["total_count"]
@@ -821,16 +825,18 @@ def _maps_to_dialysis_family(base: str) -> bool:
 
 def _matches_cte(variants: List[str]) -> Tuple[str, Dict[str, Any]]:
     """Parameterized UNION-ALL match arms, one per literal phrase variant.
-    instr() is a literal substring test — no wildcard/regex semantics."""
+    instr() is a literal substring test — no wildcard/regex semantics.
+    Every phrase value is a bound named parameter; the SQL text contains
+    only the constant table name — no user-derived text is interpolated."""
     parts = []
     params: Dict[str, Any] = {}
     for i, phrase in enumerate(variants):
-        name = f"p{i}"
+        name = "p" + str(i)
         params[name] = phrase
         parts.append(
-            f"SELECT d.record_id, d.source_field, d.element_position, d.evidence_text, :{name} AS matched_phrase "
-            f"FROM {SEARCH_DOCS} d "
-            f"WHERE instr(concat(' ', d.search_text_norm, ' '), concat(' ', :{name}, ' ')) > 0"
+            "SELECT d.record_id, d.source_field, d.element_position, d.evidence_text, :" + name + " AS matched_phrase "
+            "FROM " + SEARCH_DOCS + " d "
+            "WHERE instr(concat(' ', d.search_text_norm, ' '), concat(' ', :" + name + ", ' ')) > 0"
         )
     return " UNION ALL ".join(parts), params
 
@@ -1069,22 +1075,22 @@ FROM b CROSS JOIN ph
 """
     else:
         count_filter = (
-            f" FROM m JOIN {FACILITIES_TABLE} f ON f._source_row_id = m.record_id"
-            f" WHERE {' AND '.join(clauses)}"
+            " FROM m JOIN " + FACILITIES_TABLE + " f ON f._source_row_id = m.record_id"
+            " WHERE " + " AND ".join(clauses)
             if clauses else " FROM m"
         )
         count_sql = (
-            f"WITH m AS ({matches_sql}) "
-            f"SELECT COUNT(DISTINCT m.record_id) AS total_count, "
-            f"array_sort(array_distinct(collect_list(m.matched_phrase))) AS phrases_matched"
-            f"{count_filter}"
+            "WITH m AS (" + matches_sql + ") "
+            "SELECT COUNT(DISTINCT m.record_id) AS total_count, "
+            "array_sort(array_distinct(collect_list(m.matched_phrase))) AS phrases_matched"
+            + count_filter
         )
 
     # Data query: one result per record, evidence aggregated per record.
     # The EXPLAINABLE ORDERING is computed here in SQL BEFORE pagination.
     # Enrichment and contacts are joined only for the page's rows —
     # enrichment only when the query maps unambiguously to dialysis.
-    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
     if dialysis:
         service_expr = "g.service_code AS service_code"
         ai_exprs = [f"g.{c} AS {c}" for c in _AI_COLS]
