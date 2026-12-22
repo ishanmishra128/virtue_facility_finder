@@ -11,12 +11,27 @@ command:
 env:
 - name: DATABRICKS_WAREHOUSE_ID
   value: dd4ed05a32ad7435
-# Grounded text assistant (milestone 1) — DISABLED BY DEFAULT. Enabling also
+# Grounded text assistant (milestone 2) — DISABLED BY DEFAULT. Enabling also
 # requires ASSISTANT_MODEL_ENDPOINT and an owner-approved serving-endpoint
 # resource/grant for the app identity (neither exists today). See
-# server/assistant.py and docs/agent-implementation-spec.md.
+# server/assistant.py, docs/agent-implementation-spec.md, and
+# docs/agent-evaluation-mode.md.
 - name: ASSISTANT_ENABLED
   value: 'false'
+# Optional owner-only evaluation gate (ALL default OFF — see
+# docs/agent-evaluation-mode.md). None of the variables below are set in
+# this deployment; they are documented here for the owner-only live
+# evaluation and all fail closed:
+#   ASSISTANT_EVALUATION_MODE: 'true' gates every assistant turn behind the
+#     authenticated evaluator allow-list (kill switch: unset or 'false').
+#   ASSISTANT_EVALUATION_ALLOWLIST: comma-separated gateway usernames
+#     (X-Forwarded-Preferred-Username / X-Forwarded-Email) allowed to use the
+#     assistant while evaluation mode is on.
+#   ASSISTANT_EVALUATION_MAX_REQUESTS: total provider requests across the
+#     ENTIRE evaluation including retries (default 40, hard ceiling 500).
+#   ASSISTANT_MAX_OUTPUT_TOKENS: per-request output-token cap sent to the
+#     provider (default 512, clamped 32..2048).
+#   ASSISTANT_TURN_BUDGET_S: per-turn budget in seconds (default 60, 1..120).
 resources:
 - name: sql-warehouse
   sql_warehouse:

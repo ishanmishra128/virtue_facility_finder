@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -167,15 +167,18 @@ def _resolve_query_or_service(q: Optional[str], service: Optional[str]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Grounded text assistant (milestone 1) — DISABLED BY DEFAULT. See
-# server/assistant.py and docs/agent-implementation-spec.md. When the
-# feature flag (ASSISTANT_ENABLED) or endpoint configuration is absent,
-# these routes never touch a model and never simulate model output.
+# Grounded text assistant — DISABLED BY DEFAULT. See server/assistant.py and
+# docs/agent-implementation-spec.md. When the feature flag (ASSISTANT_ENABLED)
+# or endpoint configuration is absent, these routes never touch a model and
+# never simulate model output. User identity comes ONLY from the Databricks
+# Apps gateway (X-Forwarded-* headers injected after OAuth verification) —
+# never from the request body; no trusted identity means 401.
 # ---------------------------------------------------------------------------
 class AssistantTurnBody(BaseModel):
     """One assistant turn. The client sends only a message plus an optional
-    server-issued conversation token — never history, evidence, or record
-    IDs as authorization (conversation state lives server-side)."""
+    server-issued conversation token — never history, evidence, record IDs,
+    or a user identity (conversation state lives server-side and is bound
+    to the authenticated gateway user)."""
 
     conversation_id: Optional[str] = None
     message: str = Field(..., min_length=1, max_length=1000)
@@ -188,11 +191,16 @@ def assistant_status_route() -> dict:
 
 
 @app.post("/api/assistant/turn")
-def assistant_turn(body: AssistantTurnBody) -> dict:
-    """One bounded, grounded assistant turn. Returns 503 (not simulated
-    answers) when the assistant is disabled or unconfigured."""
+def assistant_turn(body: AssistantTurnBody, request: Request) -> dict:
+    """One bounded, grounded assistant turn. 401 without a trusted gateway
+    identity; 503 (not simulated answers) when the assistant is disabled or
+    unconfigured."""
+    user = _assistant.resolve_user(request)
     try:
-        return _assistant.assistant_turn_route(body.conversation_id, body.message)
+        return _assistant.assistant_turn_route(
+            body.conversation_id, body.message, user)
+    except _assistant.AssistantUnauthorized as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
     except _assistant.AssistantDisabled as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
