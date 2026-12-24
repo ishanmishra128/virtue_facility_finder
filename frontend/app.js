@@ -1150,6 +1150,9 @@ function initAssistant() {
       if (st && st.enabled && st.configured) {
         statusEl.textContent = "Assistant enabled. Answers come from the same dataset search as the form above; contact facilities to confirm anything that matters.";
         chatEl.hidden = false;
+        // Lets the voice layer (voice.js) attach only when the assistant
+        // deployment is actually enabled and configured.
+        document.dispatchEvent(new CustomEvent("assistant-chat-shown", { detail: {} }));
       } else {
         unavailable(st && st.reason ? st.reason : null);
       }
@@ -1158,10 +1161,13 @@ function initAssistant() {
   if (!form) return;
   let conversationId = null;
   let busy = false;
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const text = (input.value || "").trim();
-    if (!text || busy) return;
+  async function ask(text) {
+    // ONE shared turn path for typed and voice input: renders the user
+    // line and the structured reply (or an explicit error), and returns
+    // the parsed server reply so the voice layer can speak the
+    // server-owned speech summary. Same route, identity, and budget for
+    // both input modes.
+    if (!text || busy) return null;
     busy = true;
     sendBtn.disabled = true;
     errEl.hidden = true;
@@ -1189,15 +1195,35 @@ function initAssistant() {
       const out = await r.json();
       if (out && out.conversation_id) conversationId = out.conversation_id;
       assistantRenderTurn(out);
+      return out;
     } catch (err) {
       errEl.textContent = String((err && err.message) || err);
       errEl.hidden = false;
+      throw err;
     } finally {
       busy = false;
       sendBtn.disabled = false;
       input.focus();
     }
+  }
+  _assistantAsk = ask;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = (input.value || "").trim();
+    if (!text) return;
+    try { await ask(text); } catch (err) { /* shown in the error line */ }
   });
+}
+
+let _assistantAsk = null;
+
+// Voice entry point: the same grounded, budgeted assistant conversation
+// the typed path uses — voice adds only the browser speech layer on top.
+export async function assistantAsk(text) {
+  if (!_assistantAsk) {
+    throw new Error("The assistant is not available on this deployment. Use the search form above.");
+  }
+  return _assistantAsk(text);
 }
 
 initAssistant();

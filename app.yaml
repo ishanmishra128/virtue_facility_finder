@@ -16,6 +16,12 @@ env:
 # resource/grant for the app identity (neither exists today). See
 # server/assistant.py, docs/agent-implementation-spec.md, and
 # docs/agent-evaluation-mode.md.
+# Voice milestone (v1.0.0-rc4): the browser voice layer (frontend/voice-core.js,
+# frontend/voice.js, reply.speech in server/assistant.py) reuses this same
+# assistant — same flag, same conversation route and identity, same budget,
+# same eval gate. It is inert while this flag stays 'false'; cost-coverage
+# verification and the exact owner-approved grant are in docs/voice-agent.md.
+# Browser speech (Web Speech API) adds no project charge and no new resources.
 - name: ASSISTANT_ENABLED
   value: 'false'
 # Optional owner-only evaluation gate (ALL default OFF — see

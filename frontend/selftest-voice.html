@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Voice self-tests — Virtue Foundation</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">VF</div>
+      <div class="brand-text">
+        <span class="brand-name">Virtue Foundation</span>
+        <span class="brand-sub">Voice self-tests</span>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="hero">
+      <h1>Voice layer self-tests (simulated)</h1>
+      <p class="hero-sub">Simulated browser checks for the voice conversation layer: scripted recognition, synthesis, and assistant doubles drive the real controller state machine.</p>
+      <p class="hero-notice" role="note">These are NOT real microphone, speaker, or model tests — no audio is captured here. The real-browser acceptance script is in docs/voice-agent.md.</p>
+    </section>
+    <section id="results" aria-label="Test results">
+      <ol id="selftest-results" class="results-list"></ol>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <p class="muted"><a href="/">Back to the search app</a></p>
+  </footer>
+  <script src="/voice-tests.js" type="module"></script>
+</body>
+</html>

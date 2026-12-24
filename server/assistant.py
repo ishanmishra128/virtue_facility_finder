@@ -115,6 +115,7 @@ MAX_CONVERSATIONS = 200
 EVIDENCE_CAP = 120
 CARD_CAP = 5
 QUOTE_CAP = 240
+SPEECH_CAP = 1000  # spoken-summary bound for the browser voice layer
 TOOL_RESULT_CAP = 8000
 MAX_FIELD_CHARS = 60
 MAX_CONTEXT_CHARS = 24000
@@ -1075,13 +1076,61 @@ def _compare_card(r: dict) -> dict:
     return card
 
 
+def _join_names(names: List[str]) -> str:
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return names[0] + " and " + names[1]
+    return ", ".join(names[:-1]) + ", and " + names[-1]
+
+
+def _spoken_text(kind: str, text: str, cards: Optional[List[dict]],
+                 notes: Optional[List[str]], footer: Optional[str]) -> str:
+    """Deterministic spoken summary for the browser voice layer, derived
+    ONLY from the same server-authored reply fields the UI renders (text,
+    card names/issues, notes, footer). No quotations, URLs, or phone numbers
+    are ever spoken: exact quotations and clickable sources stay on screen.
+    This is server-owned template composition — provider prose has no
+    channel into the spoken reply, exactly as it has none into the visible
+    one. Bounded by SPEECH_CAP so a spoken turn stays concise."""
+    parts: List[str] = [str(text or "").strip()]
+    names = [str(c.get("facility_name"))
+             for c in (cards or [])
+             if isinstance(c, dict) and c.get("facility_name")]
+    if names and kind == "results":
+        parts.append("They include " + _join_names(names[:3]) + ".")
+    elif names and kind == "compare":
+        parts.append("Comparing " + _join_names(names) + ".")
+    if kind == "detail" and cards:
+        issues = [str(i) for i in ((cards[0] or {}).get("issues") or [])[:3]]
+        if issues:
+            parts.append("Still to check: " + "; ".join(issues) + ".")
+    for note in (notes or [])[:2]:
+        if note and note.strip():
+            parts.append(_clip(note)[:220])
+    if kind in ("results", "detail", "compare"):
+        parts.append("Exact quotations and clickable sources are shown on "
+                     "screen.")
+    if footer:
+        parts.append("To confirm anything that matters, contact the facility "
+                     "directly.")
+    spoken = " ".join(p for p in parts if p and p.strip())
+    if len(spoken) > SPEECH_CAP:
+        spoken = spoken[:SPEECH_CAP].rstrip() + "…"
+    return spoken
+
+
 def _reply(conv: _Conversation, status: str, kind: str, text: str,
           cards: Optional[List[dict]] = None, notes: Optional[List[str]] = None,
           footer: Optional[str] = None, trace: Optional[List[dict]] = None,
           fresh: bool = False) -> dict:
+    reply = {"kind": kind, "text": text, "cards": cards or [],
+             "notes": notes or [], "footer": footer}
+    # Server-owned spoken summary for the voice UI (same grounded fields).
+    reply["speech"] = _spoken_text(kind, text, reply["cards"],
+                                    reply["notes"], footer)
     return {"conversation_id": conv.id, "status": status,
-            "reply": {"kind": kind, "text": text, "cards": cards or [],
-                      "notes": notes or [], "footer": footer},
+            "reply": reply,
             "tool_trace": trace or [], "fresh": fresh}
 
 
