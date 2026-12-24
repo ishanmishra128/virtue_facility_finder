@@ -949,15 +949,27 @@ def test_eval_mode_allowlist_and_request_cap():
         os.environ[A.ENV_EVAL_ALLOWLIST] = "owner@example.com"
         os.environ[A.ENV_EVAL_MAX_REQUESTS] = "3"
         with A._EVAL_LOCK:
-            A._EVAL_STATE.update({"requests": 0, "prompt_tokens": 0,
-                                   "completion_tokens": 0})
+            A._EVAL_STATE.update({"armed": False, "budget": 0, "requests": 0,
+                                  "prompt_tokens": 0, "completion_tokens": 0})
         # Non-allow-listed user: refused before any provider call.
         out, prov = _turn("dialysis in Jaipur", [A.ProviderAction("done")],
                           user="stranger@example.com")
         assert out["status"] == "error"
         assert "evaluation" in out["reply"]["text"]
         assert prov.calls == []
-        # Allow-listed user; the global cap of 3 counts provider requests
+        # Allow-listed user, but the gate is DISARMED (fresh process or
+        # owner stop): refused, no provider call, NO budget granted.
+        out0, prov0 = _turn("dialysis in Jaipur", [A.ProviderAction("done")],
+                           user="owner@example.com")
+        assert out0["status"] == "error"
+        assert "stopped" in out0["reply"]["text"]
+        assert prov0.calls == []
+        # The owner explicitly arms the evaluation (default = the env cap,
+        # which itself can never exceed the 40-request total limit).
+        armed = A.eval_arm("owner@example.com")
+        assert armed["evaluation"]["budget"] == 3
+        assert armed["evaluation"]["armed"] is True
+        # Allow-listed user; the armed cap of 3 counts provider requests
         # (retries included) and spans turns: turn 1 uses 2, turn 2's second
         # request is refused mid-turn.
         script = [_tool("search_facilities", q="dialysis", city="Jaipur"),
@@ -973,6 +985,15 @@ def test_eval_mode_allowlist_and_request_cap():
         assert "exhausted" in o2["reply"]["text"]
         with A._EVAL_LOCK:
             assert A._EVAL_STATE["requests"] == 3  # capped, never exceeded
+        # Owner stop: turns are refused again without consuming budget.
+        stopped = A.eval_stop("owner@example.com")
+        assert stopped["evaluation"]["armed"] is False
+        assert stopped["evaluation"]["requests_used"] == 3
+        o4, prov4 = _turn("dialysis again", script, rows=[_row()],
+                          phrases=["dialysis"], user="owner@example.com")
+        assert o4["status"] == "error"
+        assert "stopped" in o4["reply"]["text"]
+        assert prov4.calls == []
         # Kill switch: switching the mode off disables the gate entirely.
         os.environ.pop(A.ENV_EVAL_MODE)
         o3, _ = _turn("dialysis again", script, rows=[_row()],
@@ -985,8 +1006,145 @@ def test_eval_mode_allowlist_and_request_cap():
             else:
                 os.environ.pop(k, None)
         with A._EVAL_LOCK:
-            A._EVAL_STATE.update({"requests": 0, "prompt_tokens": 0,
-                                   "completion_tokens": 0})
+            A._EVAL_STATE.update({"armed": False, "budget": 0, "requests": 0,
+                                  "prompt_tokens": 0, "completion_tokens": 0})
+
+
+def test_eval_arm_guards_and_validation():
+    saved = {k: os.environ.pop(k, None)
+             for k in (A.ENV_EVAL_MODE, A.ENV_EVAL_ALLOWLIST,
+                       A.ENV_EVAL_MAX_REQUESTS, A.ENV_FLAG, A.ENV_ENDPOINT)}
+    try:
+        os.environ[A.ENV_EVAL_ALLOWLIST] = "owner@example.com"
+        # Evaluation mode off: arm refuses (503 semantics) — nothing granted.
+        try:
+            A.eval_arm("owner@example.com")
+            raise AssertionError("expected AssistantDisabled")
+        except A.AssistantDisabled:
+            pass
+        os.environ[A.ENV_EVAL_MODE] = "true"
+        # Unauthenticated and non-allow-listed callers can never arm.
+        try:
+            A.eval_arm(None)
+            raise AssertionError("expected AssistantUnauthorized")
+        except A.AssistantUnauthorized:
+            pass
+        try:
+            A.eval_arm("stranger@example.com")
+            raise AssertionError("expected AssistantForbidden")
+        except A.AssistantForbidden:
+            pass
+        # Budget is bounded: above 40 is rejected (never a silent raise).
+        try:
+            A.eval_arm("owner@example.com", requests=99)
+            raise AssertionError("expected ValueError")
+        except ValueError:
+            pass
+        with A._EVAL_LOCK:
+            assert A._EVAL_STATE["armed"] is False  # nothing granted
+        # The configured cap can never exceed the 40-request total limit.
+        os.environ[A.ENV_EVAL_MAX_REQUESTS] = "500"
+        assert A._eval_max_requests() == A.EVAL_TOTAL_REQUESTS_LIMIT == 40
+        os.environ[A.ENV_EVAL_MAX_REQUESTS] = "0"
+        assert A._eval_max_requests() == 1
+        # A valid arm starts a session; the status route reports it exactly.
+        A.eval_arm("owner@example.com", 2)
+        os.environ[A.ENV_FLAG] = "true"
+        os.environ[A.ENV_ENDPOINT] = "databricks-gpt-oss-20b"
+        ev = A.assistant_status()["evaluation"]
+        assert ev["armed"] is True and ev["budget"] == 2
+        assert ev["requests_used"] == 0 and ev["remaining"] == 2
+        assert ev["total_request_limit"] == 40
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+            else:
+                os.environ.pop(k, None)
+        with A._EVAL_LOCK:
+            A._EVAL_STATE.update({"armed": False, "budget": 0, "requests": 0,
+                                  "prompt_tokens": 0, "completion_tokens": 0})
+
+
+def test_eval_budget_reserved_atomically_under_concurrency():
+    # Concurrent turns reserve budget BEFORE invoking the provider: the
+    # reservation is one atomic locked increment, so 12 concurrent
+    # reservations against a budget of 5 succeed exactly 5 times.
+    import threading
+
+    saved = {k: os.environ.pop(k, None)
+             for k in (A.ENV_EVAL_MODE, A.ENV_EVAL_ALLOWLIST,
+                       A.ENV_EVAL_MAX_REQUESTS)}
+    try:
+        os.environ[A.ENV_EVAL_MODE] = "true"
+        os.environ[A.ENV_EVAL_ALLOWLIST] = "owner@example.com"
+        A.eval_arm("owner@example.com", 5)
+        results = []
+
+        def reserve():
+            results.append(A._eval_note_call())
+
+        threads = [threading.Thread(target=reserve) for _ in range(12)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert sum(1 for r in results if r) == 5
+        with A._EVAL_LOCK:
+            assert A._EVAL_STATE["requests"] == 5
+            assert A._EVAL_STATE["armed"] is True
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+            else:
+                os.environ.pop(k, None)
+        with A._EVAL_LOCK:
+            A._EVAL_STATE.update({"armed": False, "budget": 0, "requests": 0,
+                                  "prompt_tokens": 0, "completion_tokens": 0})
+
+
+def test_process_restart_clears_state_and_disarms_evaluation():
+    # A process restart is a fresh module load: an EMPTY conversation store
+    # and a DISARMED evaluation gate — a restart never silently grants
+    # another 40-request allowance; the owner must explicitly arm again.
+    global F, A
+    saved = {k: os.environ.pop(k, None)
+             for k in (A.ENV_EVAL_MODE, A.ENV_EVAL_ALLOWLIST)}
+    try:
+        os.environ[A.ENV_EVAL_MODE] = "true"
+        os.environ[A.ENV_EVAL_ALLOWLIST] = "tester@example.com"
+        A.eval_arm("tester@example.com", 40)
+        out, _ = _turn("dialysis in Jaipur",
+                       [_tool("search_facilities", q="dialysis", city="Jaipur"),
+                        A.ProviderAction("done")],
+                       rows=[_row()], phrases=["dialysis"],
+                       user="tester@example.com")
+        assert out["status"] == "ok"
+        assert A._STORE  # a live conversation exists in this process
+        # ...and the process restarts (fresh module load, exactly as a new
+        # process would import server.assistant):
+        F, A = _load_modules()
+        assert A._STORE == {}                     # conversations gone
+        assert A._EVAL_STATE["armed"] is False    # evaluation DISARMED
+        assert A._EVAL_STATE["requests"] == 0
+        assert A._EVAL_STATE["budget"] == 0
+        # The restarted gate refuses turns until the owner re-arms it.
+        prov = ScriptedProvider([A.ProviderAction("done")])
+        out2 = A.handle_turn("dialysis in Jaipur", None, provider=prov,
+                             user="tester@example.com")
+        assert out2["status"] == "error"
+        assert "stopped" in out2["reply"]["text"]
+        assert prov.calls == []
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+            else:
+                os.environ.pop(k, None)
+        with A._EVAL_LOCK:
+            A._EVAL_STATE.update({"armed": False, "budget": 0, "requests": 0,
+                                  "prompt_tokens": 0, "completion_tokens": 0})
 
 
 if __name__ == "__main__":

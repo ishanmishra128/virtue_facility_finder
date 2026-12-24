@@ -64,10 +64,14 @@ bounds-compatible). Division of responsibility:
   cancellation limit.
 * Owner-only evaluation gate (ASSISTANT_EVALUATION_MODE): when enabled,
   provider requests are restricted to an authenticated evaluator
-  allow-list and capped globally including retries, with token/usage
-  accounting from endpoint responses and no raw-conversation logging.
-  This bounds the evaluation; it is NOT a monetary spending cap (see
-  docs/agent-evaluation-mode.md).
+  allow-list, capped at 40 TOTAL requests for the ENTIRE evaluation
+  including retries (the configured cap can be lowered but never raised
+  above 40), and require the gate to be explicitly ARMED by the owner
+  (eval_arm below). A fresh process always starts DISARMED, so no restart
+  or redeploy can silently grant another allowance. Token/usage
+  accounting comes from endpoint responses and no raw conversation is
+  ever logged. This bounds the evaluation; it is NOT a monetary spending
+  cap (see docs/agent-evaluation-mode.md).
 * When the feature flag (ASSISTANT_ENABLED) is off, or the model endpoint
   (ASSISTANT_MODEL_ENDPOINT) is unconfigured, no route performs model work
   and NOTHING simulates model output.
@@ -127,9 +131,12 @@ MAX_USER_CONCURRENT_TURNS = 2
 MAX_USER_TURNS_PER_WINDOW = 20
 RATE_WINDOW_SECONDS = 600.0
 
-# Evaluation-gate defaults (see docs/agent-evaluation-mode.md).
+# Evaluation-gate limits (see docs/agent-evaluation-mode.md): 40 TOTAL
+# provider requests for the ENTIRE evaluation including retries. The owner
+# may configure a LOWER number (e.g. the remaining allowance after a
+# restart); the configuration can never exceed this limit.
 EVAL_MAX_REQUESTS_DEFAULT = 40
-EVAL_MAX_REQUESTS_CEILING = 500
+EVAL_TOTAL_REQUESTS_LIMIT = 40
 MAX_OUTPUT_TOKENS_DEFAULT = 512
 
 # Modifiers that MUST survive from the user's words into the search phrase.
@@ -228,6 +235,10 @@ class AssistantDisabled(RuntimeError):
 
 class AssistantUnauthorized(RuntimeError):
     """No trusted gateway user identity on the request — refuse the turn."""
+
+
+class AssistantForbidden(RuntimeError):
+    """Authenticated user is not on the evaluation allow-list (403)."""
 
 
 class ProviderUnavailable(Exception):
@@ -422,12 +433,16 @@ def _user_release(user: str) -> None:
 
 # ------------------------------------------------------------- evaluation gate
 # Owner-only live-evaluation gate: provider requests are restricted to an
-# authenticated allow-list and capped globally INCLUDING retries, with usage
-# accounting from endpoint responses. Totals only — raw conversations are
-# never logged. This bounds the evaluation; it is NOT a monetary spending
-# cap (see docs/agent-evaluation-mode.md).
-_EVAL_STATE: Dict[str, int] = {"requests": 0, "prompt_tokens": 0,
-                               "completion_tokens": 0}
+# authenticated allow-list and capped at 40 TOTAL requests for the ENTIRE
+# evaluation INCLUDING retries. The state lives in this process's memory
+# (the deployed app runs a single uvicorn worker): a fresh process always
+# starts DISARMED, so a restart or redeploy never silently grants another
+# allowance — resuming is an explicit, authenticated owner action
+# (eval_arm below). Usage accounting comes from endpoint responses, totals
+# only — raw conversations are never logged. This bounds the evaluation;
+# it is NOT a monetary spending cap (see docs/agent-evaluation-mode.md).
+_EVAL_STATE: Dict[str, Any] = {"armed": False, "budget": 0, "requests": 0,
+                               "prompt_tokens": 0, "completion_tokens": 0}
 _EVAL_LOCK = threading.Lock()
 
 
@@ -446,34 +461,44 @@ def _eval_allowlist() -> List[str]:
 
 
 def _eval_max_requests() -> int:
+    """TOTAL provider requests for the ENTIRE evaluation, including
+    retries. The owner may configure a LOWER cap (e.g. the remaining
+    allowance when resuming after a restart); the value is clamped to
+    1..EVAL_TOTAL_REQUESTS_LIMIT and can never be raised above 40."""
     try:
         cap = int(os.environ.get(ENV_EVAL_MAX_REQUESTS, "")
                   or EVAL_MAX_REQUESTS_DEFAULT)
     except ValueError:
         cap = EVAL_MAX_REQUESTS_DEFAULT
-    return min(max(cap, 1), EVAL_MAX_REQUESTS_CEILING)
+    return min(max(cap, 1), EVAL_TOTAL_REQUESTS_LIMIT)
 
 
 def _eval_gate(user: str) -> Optional[str]:
     """Pre-turn evaluation check. Returns None when the request may proceed,
-    or a reason code ('forbidden', 'exhausted')."""
+    or a reason code ('forbidden', 'not_armed', 'exhausted')."""
     if not _eval_on():
         return None
     with _EVAL_LOCK:
         if user not in _eval_allowlist():
             return "forbidden"
-        if _EVAL_STATE["requests"] >= _eval_max_requests():
+        if not _EVAL_STATE["armed"]:
+            return "not_armed"
+        if _EVAL_STATE["requests"] >= _EVAL_STATE["budget"]:
             return "exhausted"
         return None
 
 
 def _eval_note_call() -> bool:
-    """Count ONE provider request (retries included). Returns False when the
-    global evaluation cap is reached — no further provider calls happen."""
+    """Reserve ONE provider request (retries included) from the armed budget
+    BEFORE the provider is invoked — one atomic increment under the
+    evaluation lock, so concurrent turns cannot collectively exceed the
+    budget. Returns False when the budget is gone or the gate is not
+    armed — the caller must not invoke the provider."""
     if not _eval_on():
         return True
     with _EVAL_LOCK:
-        if _EVAL_STATE["requests"] >= _eval_max_requests():
+        if (not _EVAL_STATE["armed"]
+                or _EVAL_STATE["requests"] >= _EVAL_STATE["budget"]):
             return False
         _EVAL_STATE["requests"] += 1
         return True
@@ -500,6 +525,66 @@ def _eval_note_usage(usage: Optional[dict]) -> None:
                     _EVAL_STATE["completion_tokens"])
 
 
+def eval_arm(user: Optional[str], requests: Optional[int] = None) -> dict:
+    """Owner action: explicitly ARM the live evaluation with a chosen
+    total-request budget (1..40; default = the configured cap). Requires
+    evaluation mode ON and an allow-listed gateway user. The armed state
+    and counter live in this process's memory only: any restart clears
+    them, so this explicit action is the ONLY way budget is ever granted.
+    When resuming after a restart, the owner passes the REMAINING
+    allowance (reconciled from the 'ASSISTANT eval usage' log lines), so
+    the evaluation stays within 40 requests in total."""
+    if not user:
+        raise AssistantUnauthorized(
+            "Sign-in required: no authenticated Databricks user on this "
+            "request.")
+    if not _eval_on():
+        raise AssistantDisabled(
+            "Evaluation mode is off (ASSISTANT_EVALUATION_MODE is not "
+            "'true').")
+    if user not in _eval_allowlist():
+        raise AssistantForbidden(
+            "This account is not on the evaluation allow-list.")
+    budget = _eval_max_requests() if requests is None else int(requests)
+    if not 1 <= budget <= EVAL_TOTAL_REQUESTS_LIMIT:
+        raise ValueError(
+            f"requests must be 1..{EVAL_TOTAL_REQUESTS_LIMIT} (40 TOTAL "
+            "provider requests for the entire evaluation, retries "
+            "included).")
+    with _EVAL_LOCK:
+        _EVAL_STATE["armed"] = True
+        _EVAL_STATE["budget"] = budget
+        _EVAL_STATE["requests"] = 0
+    log.warning("ASSISTANT eval armed budget=%d (status-only log)", budget)
+    return {"evaluation": {"armed": True, "budget": budget,
+                           "requests_used": 0, "remaining": budget}}
+
+
+def eval_stop(user: Optional[str]) -> dict:
+    """Owner action: disarm the evaluation immediately. Turns are then
+    refused with the stopped message until the owner arms the gate again
+    (or redeploys without evaluation mode)."""
+    if not user:
+        raise AssistantUnauthorized(
+            "Sign-in required: no authenticated Databricks user on this "
+            "request.")
+    if not _eval_on():
+        raise AssistantDisabled(
+            "Evaluation mode is off (ASSISTANT_EVALUATION_MODE is not "
+            "'true').")
+    if user not in _eval_allowlist():
+        raise AssistantForbidden(
+            "This account is not on the evaluation allow-list.")
+    with _EVAL_LOCK:
+        _EVAL_STATE["armed"] = False
+        used = _EVAL_STATE["requests"]
+        budget = _EVAL_STATE["budget"]
+    log.warning("ASSISTANT eval disarmed by owner (status-only log)")
+    return {"evaluation": {"armed": False, "budget": budget,
+                           "requests_used": used,
+                           "remaining": max(budget - used, 0)}}
+
+
 def assistant_status() -> dict:
     """Honest availability report for the frontend panel."""
     if not _flag_on():
@@ -515,11 +600,17 @@ def assistant_status() -> dict:
               "note": ("server-side invocation via the app identity; requires "
                        "a serving-endpoint resource/grant at deploy time")}
     if _eval_on():
-        status["evaluation_mode"] = True
-        status["evaluation_allowlist_size"] = len(_eval_allowlist())
-        status["evaluation_max_requests"] = _eval_max_requests()
         with _EVAL_LOCK:
-            status["evaluation_requests_used"] = _EVAL_STATE["requests"]
+            status["evaluation"] = {
+                "armed": bool(_EVAL_STATE["armed"]),
+                "budget": _EVAL_STATE["budget"],
+                "requests_used": _EVAL_STATE["requests"],
+                "remaining": max(_EVAL_STATE["budget"]
+                                 - _EVAL_STATE["requests"], 0),
+                "configured_max_requests": _eval_max_requests(),
+                "total_request_limit": EVAL_TOTAL_REQUESTS_LIMIT,
+                "allowlist_size": len(_eval_allowlist()),
+            }
     return status
 
 
@@ -1089,6 +1180,14 @@ def _run_turn(conv: _Conversation, message: str, provider: Any,
                       "This deployment is in owner-only live evaluation; "
                       "your account is not on the evaluation allow-list. "
                       "Use the search page.", trace=[])
+    if eval_reason == "not_armed":
+        # Fresh process (restart/redeploy) or owner stop: NO budget exists
+        # until the owner explicitly arms the evaluation again — a restart
+        # can never silently grant another 40-request allowance.
+        log.warning("ASSISTANT evaluation gate is not armed")
+        return _reply(conv, "error", "error",
+                      "The live evaluation is currently stopped — the owner "
+                      "must start it again. Use the search page.", trace=[])
     if eval_reason == "exhausted":
         log.warning("ASSISTANT evaluation request budget exhausted")
         return _reply(conv, "error", "error",

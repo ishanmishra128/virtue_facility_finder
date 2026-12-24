@@ -27,8 +27,14 @@ env:
 #   ASSISTANT_EVALUATION_ALLOWLIST: comma-separated gateway usernames
 #     (X-Forwarded-Preferred-Username / X-Forwarded-Email) allowed to use the
 #     assistant while evaluation mode is on.
-#   ASSISTANT_EVALUATION_MAX_REQUESTS: total provider requests across the
-#     ENTIRE evaluation including retries (default 40, hard ceiling 500).
+#   ASSISTANT_EVALUATION_MAX_REQUESTS: TOTAL provider requests for the
+#     ENTIRE evaluation including retries (default 40; the owner may LOWER
+#     it, never above 40 — see EVAL_TOTAL_REQUESTS_LIMIT in
+#     server/assistant.py). The evaluation also starts DISARMED in every
+#     new process: after any restart or redeploy the owner must explicitly
+#     arm it via the allow-list-only POST /api/assistant/eval/arm route
+#     (POST /api/assistant/eval/stop disarms it), so a restart can never
+#     silently grant another 40-request allowance.
 #   ASSISTANT_MAX_OUTPUT_TOKENS: per-request output-token cap sent to the
 #     provider (default 512, clamped 32..2048).
 #   ASSISTANT_TURN_BUDGET_S: per-turn budget in seconds (default 60, 1..120).

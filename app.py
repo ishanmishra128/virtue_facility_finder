@@ -205,6 +205,48 @@ def assistant_turn(body: AssistantTurnBody, request: Request) -> dict:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+class EvalArmBody(BaseModel):
+    """Owner evaluation-arm request: the TOTAL provider-request budget for
+    this armed evaluation session (1..40; omitted = the configured cap).
+    Server-validated; a process restart clears the armed state entirely."""
+
+    requests: Optional[int] = Field(None, ge=1, le=40)
+
+
+@app.post("/api/assistant/eval/arm")
+def assistant_eval_arm(body: EvalArmBody, request: Request) -> dict:
+    """Owner-only: explicitly ARM the live evaluation (required after every
+    restart/redeploy, so a restart can never silently grant another
+    40-request allowance). Allow-listed gateway users only; every other
+    case fails closed (401/403/503/400)."""
+    user = _assistant.resolve_user(request)
+    try:
+        return _assistant.eval_arm(user, body.requests)
+    except _assistant.AssistantUnauthorized as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except _assistant.AssistantForbidden as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except _assistant.AssistantDisabled as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/assistant/eval/stop")
+def assistant_eval_stop(request: Request) -> dict:
+    """Owner-only: disarm the live evaluation immediately (in addition to
+    the env kill switch that applies from the next deployment)."""
+    user = _assistant.resolve_user(request)
+    try:
+        return _assistant.eval_stop(user)
+    except _assistant.AssistantUnauthorized as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    except _assistant.AssistantForbidden as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except _assistant.AssistantDisabled as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 # Static frontend mounted last so /api/* routes keep precedence.
 app.mount(
     "/",
