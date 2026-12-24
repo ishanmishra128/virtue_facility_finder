@@ -85,8 +85,28 @@ console, not visible to the workspace):
 - Whether the account's commercial agreement (prepaid/committed DBUs,
    credits, or on-demand) absorbs `PREMIUM_SERVERLESS_REAL_TIME_INFERENCE`
    usage, and what happens when it is exhausted (blocked vs billed).
-- Optionally, create a **budget with "Block usage"** in the account
-   console for a hard spend ceiling before enabling (creates no charge).
+   Console navigation verified from docs: account console → **Subscription
+   & billing** (account admins see payment method and active/expired
+   credits, incl. free-trial credits — see
+   https://docs.databricks.com/aws/en/admin/account-settings/account/);
+   account console sidebar → **Usage** (DBU/USD spend view; Pricing menu
+   notes actual cost varies with your contract — see
+   https://docs.databricks.com/aws/en/getting-started/starter-journey/cost-monitoring/import-usage-dashboard/).
+- **Budgets are ALERTS, not enforcement, for this app's inference path.**
+   Per current docs, a budget's "Block usage" action exists ONLY for
+   budgets scoped to Unity Gateway (Resource types = Unity Gateway) and is
+   not available when Resource types = All
+   (https://docs.databricks.com/aws/en/admin/account-settings/budgets/).
+   This app invokes the classic pay-per-token serving-endpoint path
+   (/api/2.0/serving-endpoints/<endpoint>/invocations), NOT a Unity
+   Gateway model service, and December's metered inference did not appear
+   in `system.ai_gateway.usage` — so its traffic does not currently
+   route through Unity Gateway, the only blockable path. Conclusion: no
+   documented enforceable spending stop exists for THIS app's inference
+   path; an account budget would only alert. Do not treat a budget as a
+   hard ceiling unless the account admin confirms the workspace routes
+   pay-per-token traffic through Unity Gateway (see
+   https://docs.databricks.com/aws/en/ai-gateway/migrate-to-unity-gateway/).
 - The remaining allowance and its expiry on the usage dashboard.
 
 **Exact proposed grant (NOT applied — needs explicit owner approval):**
@@ -207,3 +227,70 @@ microphone permitted, speakers on.
 - Rollback anchors preserved: rc3 (and earlier) deployments remain
   available for one-click rollback in the Apps UI.
 - See README.md changelog for the exact commit and deployment IDs.
+
+## 7. Activation runbook (CONDITIONAL — do NOT run until the owner has
+   confirmed account-level coverage AND explicitly approved the exact
+   one-endpoint grant in section 2)
+
+Portfolio status until then: **Conversational browser voice integration
+implemented; live-model and microphone acceptance pending.** No telephone
+line, no Hindi support, no public assistant, no guaranteed zero-cost
+operation, and no completed live evaluation is claimed anywhere.
+
+Copy-paste prompt for a future agent session (kept verbatim here so the
+owner does not depend on chat history):
+
+---
+
+ACTIVATE VOICE (owner-approved, coverage-confirmed). Preconditions, all
+verified before any model call: (1) the owner states in-session that
+account-level coverage for pay-per-token Foundation Model API inference
+by this app is confirmed, names the chosen endpoint, and approves the
+exact one-endpoint grant in docs/voice-agent.md §2; (2) no other change
+is bundled. Then execute strictly in order, stopping on any failure:
+
+1. Apply the owner-approved grant EXACTLY as written in §2 (single
+   serving_endpoint resource, CAN_QUERY, chosen endpoint only). Change
+   nothing else. If access fails, stop and report — do not widen grants.
+2. Preserve rollback and the ordinary search app: deploy as a SNAPSHOT
+   and keep all prior rollback anchors (rc3 01f1ff49410e1238b647f628dfee8bbb
+   and earlier); the search routes and startup self-test must pass before
+   any assistant step.
+3. Enable with the FULL eval configuration, not just the flag:
+   ASSISTANT_ENABLED=true, ASSISTANT_MODEL_ENDPOINT=<chosen endpoint>,
+   ASSISTANT_EVALUATION_MODE=true, ASSISTANT_EVALUATION_ALLOWLIST=<owner
+   gateway username only>, ASSISTANT_EVALUATION_MAX_REQUESTS small (see
+   step 4). Read each value back after applying and verify against
+   /api/assistant/status; a mismatch stops the run.
+4. Smoke test first, inside the existing cumulative 40-request TOTAL cap
+   (retries counted): arm via POST /api/assistant/eval/arm with requests
+   budget ≤ 12 (arm body), so ≥ 28 requests remain reserved for the
+   manual microphone conversation and margin. The smoke test is a small
+   scripted subset (clarification, one search, one correction, one
+   comparison) run by the owner identity only.
+5. Reconcile before any re-arm: after a restart or redeploy the gate is
+   DISARMED by design. Reconcile used requests from the `ASSISTANT eval
+   usage` log lines, then re-arm with the REMAINING budget only. Never
+   raise the total above 40; never re-arm silently.
+6. Stop immediately on: any access/permission error (401/403), any
+   billing/coverage indication (unexpected SKU appearing, budget alerts),
+   any grounding failure (model prose reaching the user, ungrounded
+   facility claim, substitution of dialysis modality, dropped
+   pediatric/emergency modifiers), or budget exhaustion. Disarm via
+   POST /api/assistant/eval/stop and report; do not retry.
+7. Report live-model results SEPARATELY from (a) simulated speech checks
+   (/selftest-voice.html), (b) real microphone conversation checks
+   (docs/voice-agent.md §5), and (c) controlled-provider Python suites.
+   Label each harness explicitly; never aggregate them into one verdict.
+8. After testing, DISARM evaluation (POST /api/assistant/eval/stop) and
+   set ASSISTANT_EVALUATION_MODE=false unless the owner explicitly
+   requests it remain available in-session. ASSISTANT_ENABLED stays as
+   the owner directs; default recommendation: disable again until the
+   owner decides.
+9. Commit and push an evaluation report (markdown) with: exact request
+   counts used vs budget, pass/fail per check, errors, and NOT-RUN items
+   — WITHOUT secrets, tokens, or raw personal conversations (status
+   counts and short de-identified excerpts only). Reference the
+   deployment and rollback IDs.
+
+---
