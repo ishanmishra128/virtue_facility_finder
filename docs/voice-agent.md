@@ -52,9 +52,24 @@ budget, and evaluation gate.
 
 Findings from the workspace and current Databricks documentation:
 
-1. **Candidate endpoints exist.** The workspace has 11 READY Foundation
-   Model API endpoints with `llm/v1/chat` task APIs (e.g.
-   `databricks-gpt-oss-120b`, `databricks-meta-llama-3-3-70b-instruct`).
+1. **Candidate endpoints exist — ONE is now named.** Verified live via
+   the serving-endpoints API on 2026-12-24: `databricks-gpt-oss-20b`,
+   `databricks-gpt-oss-120b`, `databricks-meta-llama-3-3-70b-instruct`,
+   `databricks-qwen3-next-80b-a3b-instruct`, `databricks-qwen35-122b-a10b`,
+   `databricks-gemma-3-12b`, `databricks-meta-llama-3-1-8b-instruct`
+   (and more) are all READY with `llm/v1/chat`. The apparent change from
+   the earlier `gpt-oss-20b` recommendation to the rc4 draft's
+   `120b`/`Llama 70B` examples was EDITORIAL, not an availability
+   change — all three endpoints exist today. **Chosen endpoint:
+   `databricks-gpt-oss-20b`** (single, concrete): the official
+   limits-and-quotas doc's model-selection guidance recommends GPT OSS
+   20B for high-throughput tasks and reserves GPT OSS 120B for maximum
+   capability; this assistant is a bounded, server-validated
+   tool-selection task (≤4 tool calls, ≤512 output tokens, one
+   corrective retry), so 20B is the documented capability fit. Per-token
+   price is NOT exposed in workspace-level evidence and allowance
+   coverage is unverified — this is a capability choice, NOT a
+   "cheapest" claim.
 2. **These are pay-per-token, metered as DBUs.** Databricks documents FM
    APIs as pay-per-token; the per-model quotas shown in the UI are rate
    limits, not free allowances.
@@ -109,22 +124,43 @@ console, not visible to the workspace):
    https://docs.databricks.com/aws/en/ai-gateway/migrate-to-unity-gateway/).
 - The remaining allowance and its expiry on the usage dashboard.
 
-**Exact proposed grant (NOT applied — needs explicit owner approval):**
-add a serving-endpoint resource to the app so its service principal can
-query ONE endpoint, via apps create-update with `update_mask
-"resources"`:
+**Exact proposed grant (NOT applied — needs explicit owner approval).**
+Per the official "Add resources to a Databricks app" doc, an apps
+create-update with `update_mask "resources"` **REPLACES the app's full
+resource list — it does NOT merge**; every existing resource must be
+included or it is dropped.
+
+BEFORE — current resources of the active rc4 deployment (from its
+app.yaml; `apps get` exposes no separate resource list):
 
 ```json
-{"name": "virtue-facility-finder",
- "resources": [{"name": "assistant-model",
-                "serving_endpoint": {"name": "<chosen-endpoint>"}}]}
+[{"name": "sql-warehouse",
+  "sql_warehouse": {"id": "dd4ed05a32ad7435", "permission": "CAN_USE"}}]
 ```
 
-with permission `CAN_QUERY` on that endpoint only. Nothing else changes;
-the app's existing warehouse grant is untouched. Then set
-`ASSISTANT_ENABLED=true` and `ASSISTANT_MODEL_ENDPOINT=<chosen-endpoint>`
-in the deployment env — the same budget (eval gate, 40-request total
-limit), timeouts, and turn budget apply unchanged to voice and text.
+AFTER — the ONLY change is one added entry (the existing SQL warehouse
+and every unrelated resource are preserved verbatim; no credentials
+involved):
+
+```json
+{"update_mask": "resources",
+ "app": {"resources": [
+   {"name": "sql-warehouse",
+    "sql_warehouse": {"id": "dd4ed05a32ad7435", "permission": "CAN_USE"}},
+   {"name": "assistant-model",
+    "serving_endpoint": {"name": "databricks-gpt-oss-20b",
+                          "permission": "CAN_QUERY"}}]}}
+```
+
+`CAN_QUERY` is the minimum documented permission for a
+serving-endpoint resource (CAN_VIEW / CAN_QUERY / CAN_MANAGE).
+**To revoke:** run the same create-update with the BEFORE list (drop
+the `assistant-model` entry) — per the docs, removing the resource
+removes the app service principal's access; the endpoint itself is
+unchanged. Then set `ASSISTANT_ENABLED=true` and
+`ASSISTANT_MODEL_ENDPOINT=databricks-gpt-oss-20b` in the deployment
+env — the same budget (eval gate, 40-request total limit), timeouts,
+and turn budget apply unchanged to voice and text.
 
 **Browser audio layer: zero project charge.** SpeechRecognition and
 speechSynthesis are browser-provided. Limitations (documented, not
@@ -149,6 +185,15 @@ RUN (controlled, zero model calls, zero audio):
 - `tests/test_assistant_tools.py` — 52/52 passed after the change
   (regression: orchestration, clarifications, references, comparisons,
   corrections, isolation, bounds, eval gate).
+- `tests/test_shutdown_transition.py` — 10/10 passed (runbook pass,
+  controlled provider): eval mode restricts turns to the allow-list and
+counts EVERY provider request against the armed budget; disarm keeps
+  restrictions active; **the hazard state — eval mode OFF while the
+  flag is ON — gives every authenticated workspace user turns with NO
+  budget at all** (pinned so the runbook never stops there); flag off
+  fails closed (status disabled, no provider constructed, route refuses
+  before any model work); the full shutdown order never weakens
+  restrictions before the disabled state is verified.
 - Multi-turn clarification / references / comparison / corrections /
   service+location changes / no-results / unsupported-claims /
   malicious-source-instruction / rate-limit / budget-exhaustion behaviors
@@ -176,8 +221,10 @@ NOT RUN (explicit release gates, unchanged):
 
 1. Verify the account-level cost facts in section 2.
 2. Approve and apply the exact serving-endpoint grant in section 2.
-3. Set `ASSISTANT_ENABLED=true` + `ASSISTANT_MODEL_ENDPOINT=<endpoint>`
-   in the deployment environment (nothing else changes).
+3. Set `ASSISTANT_ENABLED=true` +
+   `ASSISTANT_MODEL_ENDPOINT=databricks-gpt-oss-20b` plus the FULL
+   evaluation configuration from section 7 (evaluation mode ON,
+   allow-list = owner only) in the deployment environment.
 4. Open the app, confirm the assistant panel reports enabled.
 5. Run `/selftest-voice.html` (all checks must pass).
 6. Run the 5-minute conversation script below.
@@ -229,7 +276,7 @@ microphone permitted, speakers on.
 - See README.md changelog for the exact commit and deployment IDs.
 
 ## 7. Activation runbook (CONDITIONAL — do NOT run until the owner has
-   confirmed account-level coverage AND explicitly approved the exact
+   confirmed applicable allowance AND explicitly approved the exact
    one-endpoint grant in section 2)
 
 Portfolio status until then: **Conversational browser voice integration
@@ -237,60 +284,102 @@ implemented; live-model and microphone acceptance pending.** No telephone
 line, no Hindi support, no public assistant, no guaranteed zero-cost
 operation, and no completed live evaluation is claimed anywhere.
 
+Shutdown facts this runbook relies on (pinned by
+`tests/test_shutdown_transition.py`, 10/10, controlled provider, zero
+model calls):
+
+- `ASSISTANT_EVALUATION_MODE=false` while `ASSISTANT_ENABLED=true` is a
+  FORBIDDEN state: every authenticated workspace user gets turns and NO
+  request budget applies at all (the allow-list and the 40-request cap
+  exist only while evaluation mode is on). The runbook never removes
+  owner-only restrictions while the assistant is enabled.
+- `POST /api/assistant/eval/stop` (disarm) is safe at any time: the
+  allow-list and budget restrictions stay active and turns are refused
+  until the owner re-arms.
+- With `ASSISTANT_ENABLED='false'`: status reports disabled,
+  `get_provider()` is None, and the turn route refuses BEFORE any
+  provider work (503) — fail-closed, verified.
+- Env is read per turn and every fresh process starts DISARMED: a
+  restart or redeploy never silently grants another allowance.
+
 Copy-paste prompt for a future agent session (kept verbatim here so the
 owner does not depend on chat history):
 
 ---
 
 ACTIVATE VOICE (owner-approved, coverage-confirmed). Preconditions, all
-verified before any model call: (1) the owner states in-session that
-account-level coverage for pay-per-token Foundation Model API inference
-by this app is confirmed, names the chosen endpoint, and approves the
-exact one-endpoint grant in docs/voice-agent.md §2; (2) no other change
-is bundled. Then execute strictly in order, stopping on any failure:
+stated by the owner in-session BEFORE any model call: (1) the owner
+confirms the applicable allowance covers pay-per-token Foundation Model
+API inference by this app on this workspace, states its expiry, and
+states the overage behavior (stops vs continues billable); (2) the owner
+explicitly approves the exact grant in docs/voice-agent.md §2 for
+endpoint `databricks-gpt-oss-20b` only; (3) no other change is bundled.
+Then execute strictly in order, stopping on any failure:
 
-1. Apply the owner-approved grant EXACTLY as written in §2 (single
-   serving_endpoint resource, CAN_QUERY, chosen endpoint only). Change
-   nothing else. If access fails, stop and report — do not widen grants.
-2. Preserve rollback and the ordinary search app: deploy as a SNAPSHOT
-   and keep all prior rollback anchors (rc3 01f1ff49410e1238b647f628dfee8bbb
-   and earlier); the search routes and startup self-test must pass before
-   any assistant step.
-3. Enable with the FULL eval configuration, not just the flag:
-   ASSISTANT_ENABLED=true, ASSISTANT_MODEL_ENDPOINT=<chosen endpoint>,
-   ASSISTANT_EVALUATION_MODE=true, ASSISTANT_EVALUATION_ALLOWLIST=<owner
-   gateway username only>, ASSISTANT_EVALUATION_MAX_REQUESTS small (see
-   step 4). Read each value back after applying and verify against
-   /api/assistant/status; a mismatch stops the run.
-4. Smoke test first, inside the existing cumulative 40-request TOTAL cap
-   (retries counted): arm via POST /api/assistant/eval/arm with requests
-   budget ≤ 12 (arm body), so ≥ 28 requests remain reserved for the
-   manual microphone conversation and margin. The smoke test is a small
-   scripted subset (clarification, one search, one correction, one
-   comparison) run by the owner identity only.
-5. Reconcile before any re-arm: after a restart or redeploy the gate is
-   DISARMED by design. Reconcile used requests from the `ASSISTANT eval
-   usage` log lines, then re-arm with the REMAINING budget only. Never
-   raise the total above 40; never re-arm silently.
-6. Stop immediately on: any access/permission error (401/403), any
-   billing/coverage indication (unexpected SKU appearing, budget alerts),
-   any grounding failure (model prose reaching the user, ungrounded
-   facility claim, substitution of dialysis modality, dropped
-   pediatric/emergency modifiers), or budget exhaustion. Disarm via
-   POST /api/assistant/eval/stop and report; do not retry.
-7. Report live-model results SEPARATELY from (a) simulated speech checks
-   (/selftest-voice.html), (b) real microphone conversation checks
-   (docs/voice-agent.md §5), and (c) controlled-provider Python suites.
-   Label each harness explicitly; never aggregate them into one verdict.
-8. After testing, DISARM evaluation (POST /api/assistant/eval/stop) and
-   set ASSISTANT_EVALUATION_MODE=false unless the owner explicitly
-   requests it remain available in-session. ASSISTANT_ENABLED stays as
-   the owner directs; default recommendation: disable again until the
-   owner decides.
-9. Commit and push an evaluation report (markdown) with: exact request
-   counts used vs budget, pass/fail per check, errors, and NOT-RUN items
-   — WITHOUT secrets, tokens, or raw personal conversations (status
-   counts and short de-identified excerpts only). Reference the
-   deployment and rollback IDs.
+1. Apply the grant EXACTLY as written in §2 — a FULL-LIST apps
+   create-update (`update_mask "resources"`) that preserves the
+   existing `sql-warehouse` resource (dd4ed05a32ad7435, CAN_USE) and
+   every other resource verbatim, adding only `assistant-model` →
+   `databricks-gpt-oss-20b` (CAN_QUERY). The update REPLACES the
+   resource list — a one-item list would DROP the warehouse. Change
+   nothing else; if access fails, stop and report; do not widen grants.
+2. Deploy a SNAPSHOT with the FULL eval configuration — not just the
+   flag: ASSISTANT_ENABLED='true',
+   ASSISTANT_MODEL_ENDPOINT='databricks-gpt-oss-20b',
+   ASSISTANT_EVALUATION_MODE='true',
+   ASSISTANT_EVALUATION_ALLOWLIST=<owner gateway username ONLY>,
+   ASSISTANT_EVALUATION_MAX_REQUESTS='40'. All prior rollback anchors
+   stay intact. The search routes and startup self-test must pass
+   before any assistant step.
+3. Verify via GET /api/assistant/status: enabled, configured,
+   evaluation present, allowlist_size == 1. Read every value back; any
+   mismatch stops the run. The gate starts DISARMED — no provider
+   request is possible until step 4.
+4. Smoke test: arm via POST /api/assistant/eval/arm with budget 12 —
+   at most 12 provider requests (retries and failed calls included)
+   within the cumulative 40-request TOTAL. Smoke checks (owner
+   identity only — all testing in this runbook is owner-only): one
+   clarification, one Jaipur dialysis search, one mid-conversation
+   correction, one comparison.
+5. Manual microphone conversation: re-arm with the REMAINING budget
+   (40 minus smoke requests actually used, reconciled from the
+   `ASSISTANT eval usage` log lines) so the remaining requests are
+   reserved for the owner's real-browser voice acceptance (section 5,
+   starting with /selftest-voice.html). After any restart the gate is
+   DISARMED by design: reconcile used requests, then re-arm with the
+   remaining budget only. Never raise the total above 40; never
+   re-arm silently.
+6. Stop immediately and disarm (POST /api/assistant/eval/stop) on: any
+   access/permission error (401/403/PERMISSION_DENIED), any billing or
+   coverage indication (unexpected SKU or spend), any grounding failure
+   (model prose reaching the user, ungrounded facility claim,
+   substituted dialysis modality, dropped pediatric/emergency modifier),
+   or budget exhaustion. Do not retry; report. Billing alerts and
+   account budgets are DELAYED and alert-only for this inference path —
+   they are NEVER a guarantee against charges and must never be relied
+   on as a stop.
+7. Report each layer separately with its own harness label: live-model
+   results (this run), simulated speech checks (/selftest-voice.html,
+   browser JS — executed by the owner only), real microphone/speaker
+   checks (owner, real device), controlled-provider Python suites (no
+   model). Never aggregate them; NO "voice functionality verified"
+   claim unless the browser checks passed.
+8. SHUTDOWN BY DEFAULT — verified, in this exact order: (a) disarm via
+   POST /api/assistant/eval/stop (restrictions stay active); (b) deploy
+   a SNAPSHOT with ASSISTANT_ENABLED='false' while KEEPING
+   ASSISTANT_EVALUATION_MODE='true' and the allow-list set — never
+   remove owner-only restrictions before the disabled state is
+   verified (evaluation-mode-off with the flag on is the forbidden
+   open state, pinned by tests); (c) verify: GET
+   /api/assistant/status reports enabled=false; an authenticated POST
+   /api/assistant/turn returns 503; deployment logs show zero provider
+   invocations. Only after that verification may the eval env vars be
+   dropped in a later cleanup deployment. Evaluation never remains
+   available unless the owner explicitly requests it in-session.
+9. Record and push: commit an evaluation report (markdown) with exact
+   request counts used vs budget, pass/fail per check per harness,
+   errors, and NOT-RUN items — no secrets, no raw personal
+   conversations (status counts and short de-identified excerpts
+   only) — and push it with the deployment and rollback IDs.
 
 ---
